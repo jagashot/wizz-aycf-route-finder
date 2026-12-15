@@ -18,6 +18,12 @@ function getJitteredDelay() {
   return Math.floor(safeBase - jitter + Math.random() * (jitter * 2));
 }
 
+function getMaxLayoverHours() {
+  const layoverInput = document.getElementById("max-layover-input");
+  const hours = layoverInput ? parseInt(layoverInput.value, 10) : 36;
+  return Math.max(1, hours || 36);
+}
+
 function formatDate(date) {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -25,9 +31,9 @@ function formatDate(date) {
   return `${year}-${month}-${day}`;
 }
 
-function getNextDateStr(dateStr) {
+function addDaysToDateStr(dateStr, daysToAdd) {
   const [y, m, d] = dateStr.split("-").map(Number);
-  const next = new Date(y, m - 1, d + 1);
+  const next = new Date(y, m - 1, d + daysToAdd);
   return formatDate(next);
 }
 
@@ -245,9 +251,9 @@ async function checkRoute(origin, destination, date) {
   }
 }
 
-function buildCacheKey(mode, airportA, airportB, date) {
+function buildCacheKey(mode, airportA, airportB, date, maxLayoverHours = 36) {
   if (mode === "route") {
-    return `ROUTE-${airportA}-${airportB}-${date}`;
+    return `ROUTE-${airportA}-${airportB}-${date}-${maxLayoverHours}H`;
   }
   const prefix = mode === "arrival" ? "ARR" : "DEP";
   return `${prefix}-${airportA}-${date}`;
@@ -300,6 +306,7 @@ async function checkAllRoutes() {
   const destAirport = destinationInput.value.trim().toUpperCase();
   const selectedDates = getSelectedDates();
   const mode = getSearchMode();
+  const maxLayoverHours = getMaxLayoverHours();
 
   if (!targetAirport) {
     alert(`Please enter ${mode === "arrival" ? "an arrival" : "a departure"} airport code.`);
@@ -368,10 +375,15 @@ async function checkAllRoutes() {
         return;
       }
 
+      // Compute maximum valid bookable date (today + 3 days for AYCF 72h window)
+      const maxSearchDateObj = new Date();
+      maxSearchDateObj.setDate(maxSearchDateObj.getDate() + 3);
+      const maxBookableDateStr = formatDate(maxSearchDateObj);
+
       for (const date of selectedDates) {
         if (state.isRateLimited) break;
 
-        const currentCacheKey = buildCacheKey("route", targetAirport, destAirport, date);
+        const currentCacheKey = buildCacheKey("route", targetAirport, destAirport, date, maxLayoverHours);
         const cached = getCachedResults(currentCacheKey);
         if (cached) {
           displayResults({ [date]: cached }, true, currentCacheKey);
@@ -411,6 +423,7 @@ async function checkAllRoutes() {
         // Step 2: Check 1-stop layovers if no direct route exists OR user forced layover search
         if (!state.isRateLimited && (!hasDirectRoute || forceLayovers)) {
           const leg2Cache = {};
+          const daysLookahead = Math.ceil(maxLayoverHours / 24);
 
           for (let i = 0; i < layoverHubs.length; i++) {
             if (state.isRateLimited) break;
@@ -431,13 +444,18 @@ async function checkAllRoutes() {
 
             if (!leg1Flights || leg1Flights.length === 0) continue;
 
-            // Leg 1 exists! Determine which dates Leg 2 could depart on (landing day + next day)
+            // Determine all candidate dates Leg 2 could depart on within maxLayoverHours
             const candidateLeg2Dates = new Set();
             const parsedLeg1 = leg1Flights.map((f1) => {
               const times = getFlightTimestamps(f1, date);
               const landDateStr = formatDate(times.arrDateObj);
-              candidateLeg2Dates.add(landDateStr);
-              candidateLeg2Dates.add(getNextDateStr(landDateStr));
+
+              for (let offset = 0; offset <= daysLookahead; offset++) {
+                const candidateDate = addDaysToDateStr(landDateStr, offset);
+                if (candidateDate <= maxBookableDateStr) {
+                  candidateLeg2Dates.add(candidateDate);
+                }
+              }
               return { flight: f1, ...times };
             });
 
@@ -463,9 +481,9 @@ async function checkAllRoutes() {
               leg2FlightsAll.push(...(leg2Cache[l2Key] || []));
             }
 
-            // Chronologically match Leg 1 -> Leg 2
+            // Chronologically match Leg 1 -> Leg 2 using configured maxLayoverHours
             const MIN_LAYOVER_MINS = 60;
-            const MAX_LAYOVER_MINS = 36 * 60;
+            const MAX_LAYOVER_MINS = maxLayoverHours * 60;
 
             for (const l1 of parsedLeg1) {
               for (const f2 of leg2FlightsAll) {
@@ -588,10 +606,12 @@ function displayResults(flightsByDate, append = false, currentCacheKey = null) {
   const mode = getSearchMode();
   const airport = document.getElementById("airport-input").value.trim().toUpperCase();
   const destAirport = document.getElementById("destination-input").value.trim().toUpperCase();
+  const maxLayoverHours = getMaxLayoverHours();
 
   for (const [date, flights] of Object.entries(flightsByDate)) {
     if (flights.length > 0) {
-      const resolvedKey = currentCacheKey || buildCacheKey(mode, airport, destAirport, date);
+      const resolvedKey =
+        currentCacheKey || buildCacheKey(mode, airport, destAirport, date, maxLayoverHours);
 
       let dateHeader = resultsDiv.querySelector(`h3[data-date="${date}"]`);
       let flightList = resultsDiv.querySelector(`ul[data-date="${date}"]`);
@@ -784,7 +804,10 @@ async function findReturnFlight(outboundFlight, fallbackDateStr) {
 
 function calculateTimeAtDestination(outboundFlight, returnFlight, fallbackOutboundDate) {
   const { arrDateObj: outboundArrival } = getFlightTimestamps(outboundFlight, fallbackOutboundDate);
-  const { depDateObj: returnDeparture } = getFlightTimestamps(returnFlight, returnFlight._queriedDate || fallbackOutboundDate);
+  const { depDateObj: returnDeparture } = getFlightTimestamps(
+    returnFlight,
+    returnFlight._queriedDate || fallbackOutboundDate
+  );
 
   const timeDiff = returnDeparture - outboundArrival;
   const days = Math.floor(timeDiff / (1000 * 60 * 60 * 24));
@@ -899,7 +922,7 @@ function displayCacheButton() {
 
 function getCacheKeys() {
   return Object.keys(localStorage).filter((key) =>
-    key.match(/^(DEP|ARR|ROUTE)-[A-Z-]+-\d{4}-\d{2}-\d{2}$/)
+    key.match(/^(DEP|ARR|ROUTE)-[A-Z0-9-]+-\d{4}-\d{2}-\d{2}(-\d+H)?$/)
   );
 }
 
@@ -943,7 +966,8 @@ function showCachedResults() {
 
     if (prefix === "ROUTE") {
       [, , , year, month, day] = parts;
-      label = `${parts[1]} → ${parts[2]}`;
+      const maxH = parts[6] ? ` (≤${parts[6].toLowerCase()})` : "";
+      label = `${parts[1]} → ${parts[2]}${maxH}`;
     } else {
       [, , year, month, day] = parts;
       label = `${prefix === "ARR" ? "To" : "From"} ${parts[1]}`;
@@ -981,7 +1005,8 @@ function displayCachedResult(key) {
 
     if (prefix === "ROUTE") {
       [, , , year, month, day] = parts;
-      label = `${parts[1]} → ${parts[2]}`;
+      const maxH = parts[6] ? `, max ${parts[6].toLowerCase()}` : "";
+      label = `${parts[1]} → ${parts[2]}${maxH}`;
     } else {
       [, , year, month, day] = parts;
       label = `${prefix === "ARR" ? "arriving at" : "departing from"} ${parts[1]}`;
@@ -1053,19 +1078,23 @@ function isPageDataValid() {
 function updateUIForMode(mode) {
   const airportLabel = document.getElementById("airport-label");
   const destinationCol = document.getElementById("destination-column");
+  const maxLayoverCol = document.getElementById("max-layover-column");
   const forceLayoverContainer = document.getElementById("force-layover-container");
 
   if (mode === "arrival") {
     airportLabel.textContent = "Arrival Airport";
     destinationCol.style.display = "none";
+    maxLayoverCol.style.display = "none";
     forceLayoverContainer.style.display = "none";
   } else if (mode === "route") {
     airportLabel.textContent = "Origin (A)";
     destinationCol.style.display = "block";
+    maxLayoverCol.style.display = "block";
     forceLayoverContainer.style.display = "block";
   } else {
     airportLabel.textContent = "Departure Airport";
     destinationCol.style.display = "none";
+    maxLayoverCol.style.display = "none";
     forceLayoverContainer.style.display = "none";
   }
 }
@@ -1077,6 +1106,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const airportInput = document.getElementById("airport-input");
   const destinationInput = document.getElementById("destination-input");
   const delayInput = document.getElementById("delay-input");
+  const maxLayoverInput = document.getElementById("max-layover-input");
   const audioCheckbox = document.getElementById("play-audio-checkbox");
   const modeRadios = document.querySelectorAll('input[name="search-mode"]');
 
@@ -1115,6 +1145,17 @@ document.addEventListener("DOMContentLoaded", () => {
   if (delayInput) {
     delayInput.addEventListener("input", () => {
       localStorage.setItem("requestDelay", delayInput.value);
+    });
+  }
+
+  // Restore saved max layover (defaults to 36h)
+  const savedMaxLayover = localStorage.getItem("maxLayoverHours");
+  if (savedMaxLayover && maxLayoverInput) {
+    maxLayoverInput.value = savedMaxLayover;
+  }
+  if (maxLayoverInput) {
+    maxLayoverInput.addEventListener("input", () => {
+      localStorage.setItem("maxLayoverHours", maxLayoverInput.value);
     });
   }
 

@@ -94,9 +94,9 @@
         </div>
       </div>
 
-      <!-- Delay & Options -->
-      <div class="columns is-mobile is-vcentered mt-1">
-        <div class="column is-5">
+      <!-- Delay & Max Layover -->
+      <div class="columns is-mobile mt-1 mb-0">
+        <div class="column">
           <div class="field">
             <label class="label">Delay (ms)</label>
             <div class="control">
@@ -104,21 +104,29 @@
             </div>
           </div>
         </div>
-        <div class="column">
-          <div class="field mt-4">
+        <div class="column" id="max-layover-column" style="display: none;">
+          <div class="field">
+            <label class="label">Max Layover (h)</label>
             <div class="control">
-              <label class="checkbox">
-                <input type="checkbox" id="play-audio-checkbox">
-                Waiting music 🎶
-              </label>
-            </div>
-            <div class="control mt-1" id="force-layover-container" style="display: none;">
-              <label class="checkbox" title="Check 1-stop layovers even if a direct route exists in the schedule">
-                <input type="checkbox" id="force-layover-checkbox">
-                Also check 1-stop layovers
-              </label>
+              <input id="max-layover-input" class="input" type="number" value="36" min="1" max="96" step="1" title="Maximum layover duration in hours">
             </div>
           </div>
+        </div>
+      </div>
+
+      <!-- Checkboxes -->
+      <div class="field mt-2">
+        <div class="control">
+          <label class="checkbox">
+            <input type="checkbox" id="play-audio-checkbox">
+            Waiting music 🎶
+          </label>
+        </div>
+        <div class="control mt-1" id="force-layover-container" style="display: none;">
+          <label class="checkbox" title="Check 1-stop layovers even if a direct route exists in the schedule">
+            <input type="checkbox" id="force-layover-checkbox">
+            Also check 1-stop layovers
+          </label>
         </div>
       </div>
 
