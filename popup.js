@@ -1,21 +1,52 @@
 console.log("popup.js loaded");
 
-async function fetchDestinations(origin) {
+function getSearchMode() {
+  const selected = document.querySelector('input[name="search-mode"]:checked');
+  return selected ? selected.value : "departure";
+}
+
+function getJitteredDelay() {
+  const delayInput = document.getElementById("delay-input");
+  const baseDelay = delayInput ? parseInt(delayInput.value, 10) || 1500 : 1500;
+  // Enforce a safe minimum of 500ms and apply +/- 20% random jitter
+  const safeBase = Math.max(500, baseDelay);
+  const jitter = safeBase * 0.2;
+  return Math.floor(safeBase - jitter + Math.random() * (jitter * 2));
+}
+
+function extractConnectedAirports(routes, airportCode, mode) {
+  if (mode === "departure") {
+    const routeObj = routes.find(
+      (route) => route.departureStation.id === airportCode
+    );
+    if (routeObj && routeObj.arrivalStations) {
+      return routeObj.arrivalStations.map((station) => station.id);
+    }
+    return null;
+  } else {
+    // Arrival mode: find all departureStations that include airportCode in their arrivalStations
+    const origins = routes
+      .filter(
+        (route) =>
+          route.arrivalStations &&
+          route.arrivalStations.some((station) => station.id === airportCode)
+      )
+      .map((route) => route.departureStation.id);
+    return origins.length > 0 ? origins : null;
+  }
+}
+
+async function fetchConnectedAirports(airportCode, mode) {
   const pageData = localStorage.getItem("wizz_page_data");
   if (pageData) {
     const data = JSON.parse(pageData);
     const oneHourInMs = 60 * 60 * 1000;
     if (Date.now() - data.timestamp < oneHourInMs && data.routes) {
       console.log("Using cached routes data");
-      const routesFromOrigin = data.routes.find(
-        (route) => route.departureStation.id === origin
-      );
-      if (routesFromOrigin && routesFromOrigin.arrivalStations) {
-        const destinationIds = routesFromOrigin.arrivalStations.map(
-          (station) => station.id
-        );
-        console.log(`Routes from ${origin}:`, destinationIds);
-        return destinationIds;
+      const connected = extractConnectedAirports(data.routes, airportCode, mode);
+      if (connected) {
+        console.log(`Connected airports (${mode}) for ${airportCode}:`, connected);
+        return connected;
       }
     }
   }
@@ -23,34 +54,29 @@ async function fetchDestinations(origin) {
   return new Promise((resolve, reject) => {
     chrome.tabs.query({ active: true, currentWindow: true }, function (tabs) {
       const currentTab = tabs[0];
-      if (currentTab.url.includes("multipass.wizzair.com")) {
+      if (currentTab && currentTab.url && currentTab.url.includes("multipass.wizzair.com")) {
         chrome.tabs.sendMessage(
           currentTab.id,
-          { action: "getDestinations", origin: origin },
+          { action: "getDestinations", origin: airportCode },
           function (response) {
             if (response && response.routes) {
-              const pageData = {
-                routes: response.routes,
-                timestamp: Date.now(),
-              };
-              localStorage.setItem("wizz_page_data", JSON.stringify(pageData));
+              const existingData = JSON.parse(localStorage.getItem("wizz_page_data") || "{}");
+              existingData.routes = response.routes;
+              existingData.timestamp = Date.now();
+              localStorage.setItem("wizz_page_data", JSON.stringify(existingData));
 
-              const routesFromOrigin = response.routes.find(
-                (route) => route.departureStation.id === origin
-              );
-              if (routesFromOrigin && routesFromOrigin.arrivalStations) {
-                const destinationIds = routesFromOrigin.arrivalStations.map(
-                  (station) => station.id
-                );
-                console.log(`Routes from ${origin}:`, destinationIds);
-                resolve(destinationIds);
+              const connected = extractConnectedAirports(response.routes, airportCode, mode);
+              if (connected) {
+                console.log(`Connected airports (${mode}) for ${airportCode}:`, connected);
+                resolve(connected);
               } else {
-                reject(new Error(`No routes found from ${origin}`));
+                const directionText = mode === "departure" ? "from" : "to";
+                reject(new Error(`No routes found ${directionText} ${airportCode}`));
               }
             } else if (response && response.error) {
               reject(new Error(response.error));
             } else {
-              reject(new Error("Failed to fetch destinations"));
+              reject(new Error("Failed to fetch routes data"));
             }
           }
         );
@@ -109,7 +135,7 @@ async function getDynamicUrl() {
 
 async function checkRoute(origin, destination, date) {
   try {
-    const delay = Math.floor(Math.random() * (1000 - 500 + 1)) + 1000;
+    const delay = getJitteredDelay();
     await new Promise((resolve) => setTimeout(resolve, delay));
 
     const dynamicUrl = await getDynamicUrl();
@@ -125,7 +151,7 @@ async function checkRoute(origin, destination, date) {
     };
 
     let headers = {
-      'Content-Type': 'application/json',
+      "Content-Type": "application/json",
     };
 
     const oneHourInMs = 60 * 60 * 1000;
@@ -168,9 +194,9 @@ async function checkRoute(origin, destination, date) {
   }
 }
 
-function cacheKey(origin, date) {
-  const [year, month, day] = date.split("-");
-  return `${origin}-${year}-${month}-${day}`;
+function buildCacheKey(mode, airport, date) {
+  const prefix = mode === "arrival" ? "ARR" : "DEP";
+  return `${prefix}-${airport}-${date}`;
 }
 
 function setCachedResults(key, results) {
@@ -208,28 +234,27 @@ async function checkAllRoutes() {
     audioPlayer.play();
   }
 
-  const originInput = document.getElementById("airport-input");
+  const airportInput = document.getElementById("airport-input");
   const dateSelect = document.getElementById("date-select");
-  const origin = originInput.value.toUpperCase();
+  const targetAirport = airportInput.value.trim().toUpperCase();
   const selectedDate = dateSelect.value;
+  const mode = getSearchMode();
 
-  if (!origin) {
-    alert("Please enter a departure airport code.");
+  if (!targetAirport) {
+    alert(`Please enter ${mode === "arrival" ? "an arrival" : "a departure"} airport code.`);
     return;
   }
 
-  // Clear previous results
   let routeListElement = document.querySelector(".route-list");
   document.querySelector("#rate-limited-message").style.display = "none";
   routeListElement.innerHTML = "";
 
-  const cacheKey = `${origin}-${selectedDate}`;
-  const cachedResults = getCachedResults(cacheKey);
+  const currentCacheKey = buildCacheKey(mode, targetAirport, selectedDate);
+  const cachedResults = getCachedResults(currentCacheKey);
 
   if (cachedResults) {
     console.log("Using cached results");
-    displayResults({ [selectedDate]: cachedResults });
-    const routeListElement = document.querySelector(".route-list");
+    displayResults({ [selectedDate]: cachedResults }, false, currentCacheKey);
     const cacheNotification = document.createElement("div");
     cacheNotification.textContent =
       'Using cached results. Click the "Refresh Cache" button to fetch new data.';
@@ -243,8 +268,6 @@ async function checkAllRoutes() {
       routeListElement.firstChild
     );
 
-    // Stop and remove audio player when using cached results
-    const audioPlayer = document.getElementById("background-music");
     if (audioPlayer) {
       audioPlayer.pause();
       audioPlayer.remove();
@@ -260,8 +283,8 @@ async function checkAllRoutes() {
   }
 
   try {
-    const destinations = await fetchDestinations(origin);
-    console.log("Fetched destinations:", destinations);
+    const connectedAirports = await fetchConnectedAirports(targetAirport, mode);
+    console.log("Fetched connected airports:", connectedAirports);
 
     const progressElement = document.createElement("div");
     progressElement.id = "progress";
@@ -272,7 +295,7 @@ async function checkAllRoutes() {
     let completedRoutes = 0;
     let isRateLimited = false;
 
-    for (const destination of destinations) {
+    for (const otherAirport of connectedAirports) {
       if (isRateLimited) break;
 
       if (completedRoutes > 0 && completedRoutes % 25 === 0) {
@@ -280,9 +303,12 @@ async function checkAllRoutes() {
         await new Promise((resolve) => setTimeout(resolve, 15000));
       }
 
-      const updateProgress = () => {
-        progressElement.textContent = `Checking ${origin} to ${destination}... ${completedRoutes}/${destinations.length}`;
-      };
+      // Assign origin and destination based on search mode
+      const origin = mode === "departure" ? targetAirport : otherAirport;
+      const destination = mode === "departure" ? otherAirport : targetAirport;
+
+      progressElement.textContent = `Checking ${origin} to ${destination}... ${completedRoutes}/${connectedAirports.length}`;
+
       try {
         const flights = await checkRoute(origin, destination, selectedDate);
         if (flights && flights.length > 0) {
@@ -301,7 +327,7 @@ async function checkAllRoutes() {
               flightsByDate[selectedDate] = [];
             }
             flightsByDate[selectedDate].push(flightInfo);
-            displayResults(flightsByDate, true);
+            displayResults(flightsByDate, true, currentCacheKey);
           });
         }
       } catch (error) {
@@ -322,8 +348,6 @@ async function checkAllRoutes() {
       }
 
       completedRoutes++;
-      updateProgress();
-      await new Promise((resolve) => setTimeout(resolve, 200));
     }
 
     progressElement.remove();
@@ -332,24 +356,24 @@ async function checkAllRoutes() {
       if (results.length === 0) {
         routeListElement.innerHTML = `<p class="is-size-4 has-text-centered">No flights available for ${selectedDate}.</p>`;
       } else {
-        setCachedResults(cacheKey, flightsByDate[selectedDate]);
-        await displayResults(flightsByDate);
+        setCachedResults(currentCacheKey, flightsByDate[selectedDate]);
+        displayResults(flightsByDate, false, currentCacheKey);
       }
 
-      const audioPlayer = document.getElementById("background-music");
-      if (audioPlayer) {
-        audioPlayer.pause();
-        audioPlayer.remove();
+      const activeAudio = document.getElementById("background-music");
+      if (activeAudio) {
+        activeAudio.pause();
+        activeAudio.remove();
       }
     }
   } catch (error) {
     console.error("An error occurred:", error.message);
     routeListElement.innerHTML = `<p>Error: ${error.message}</p>`;
 
-    const audioPlayer = document.getElementById("background-music");
-    if (audioPlayer) {
-      audioPlayer.pause();
-      audioPlayer.remove();
+    const activeAudio = document.getElementById("background-music");
+    if (activeAudio) {
+      activeAudio.pause();
+      activeAudio.remove();
     }
   }
 }
@@ -361,7 +385,7 @@ function formatDate(date) {
   return `${year}-${month}-${day}`;
 }
 
-function displayResults(flightsByDate, append = false) {
+function displayResults(flightsByDate, append = false, currentCacheKey = null) {
   const resultsDiv = document.querySelector(".route-list");
   if (!resultsDiv) {
     console.error("Error: .route-list element not found in the DOM");
@@ -376,8 +400,13 @@ function displayResults(flightsByDate, append = false) {
   resultsDiv.style.maxWidth = "600px";
   resultsDiv.style.margin = "0 auto";
 
+  const mode = getSearchMode();
+  const airport = document.getElementById("airport-input").value.trim().toUpperCase();
+
   for (const [date, flights] of Object.entries(flightsByDate)) {
     if (flights.length > 0) {
+      const resolvedKey = currentCacheKey || buildCacheKey(mode, airport, date);
+
       let dateHeader = append
         ? resultsDiv.querySelector(`h3[data-date="${date}"]`)
         : null;
@@ -407,18 +436,14 @@ function displayResults(flightsByDate, append = false) {
         const clearCacheButton = document.createElement("button");
         clearCacheButton.textContent = "♻️ Refresh Cache";
         clearCacheButton.style.padding = "5px 10px";
-
         clearCacheButton.style.fontSize = "12px";
         clearCacheButton.style.backgroundColor = "#f0f0f0";
         clearCacheButton.style.border = "1px solid #ccc";
         clearCacheButton.style.borderRadius = "3px";
         clearCacheButton.style.cursor = "pointer";
         clearCacheButton.addEventListener("click", () => {
-          const origin = document
-            .getElementById("airport-input")
-            .value.toUpperCase();
-          const cacheKey = `${origin}-${date}`;
-          clearCache(cacheKey);
+          clearCache(resolvedKey);
+          checkAllRoutes();
         });
 
         dateHeader.appendChild(clearCacheButton);
@@ -470,10 +495,7 @@ function displayResults(flightsByDate, append = false) {
         flightItem.appendChild(routeDiv);
         flightItem.appendChild(detailsDiv);
 
-        const origin = document
-          .getElementById("airport-input")
-          .value.toUpperCase();
-        const returnCacheKey = `${origin}-${date}-return-${flight.route}`;
+        const returnCacheKey = `${resolvedKey}-return-${flight.route}`;
         const cachedReturnData = localStorage.getItem(returnCacheKey);
 
         if (!cachedReturnData) {
@@ -565,24 +587,16 @@ async function findReturnFlight(outboundFlight) {
           );
           return flightDate > outboundArrival;
         });
-        console.log(
-          `Found ${validReturnFlights.length} valid return flights for ${returnDate}`
-        );
         returnFlights.push(...validReturnFlights);
-      } else {
-        console.error(`Unexpected response format for ${returnDate}:`, flights);
       }
     } catch (error) {
       console.error(`Error checking return flight for ${returnDate}:`, error);
     }
     checkedDates++;
     updateProgress();
-    await new Promise((resolve) => setTimeout(resolve, 1000));
   }
 
   progressElement.remove();
-
-  console.log(`Total return flights found: ${returnFlights.length}`);
   displayReturnFlights(outboundFlight, returnFlights);
 
   return returnFlights;
@@ -607,10 +621,7 @@ function calculateTimeAtDestination(outboundFlight, returnFlight) {
 
 function displayReturnFlights(outboundFlight, returnFlights) {
   const flightItem = outboundFlight.element;
-  if (!flightItem) {
-    console.error("Flight item element not found");
-    return;
-  }
+  if (!flightItem) return;
 
   const existingReturnFlights = flightItem.querySelector(".return-flights");
   if (existingReturnFlights) {
@@ -741,7 +752,7 @@ function displayCacheButton() {
 
 function showCachedResults() {
   const cacheKeys = Object.keys(localStorage).filter((key) =>
-    key.match(/^[A-Z]+-\d{4}-\d{2}-\d{2}$/)
+    key.match(/^(DEP|ARR)-[A-Z]+-\d{4}-\d{2}-\d{2}$/)
   );
 
   const resultsDiv = document.querySelector(".route-list");
@@ -775,7 +786,7 @@ function showCachedResults() {
   }
 
   cacheKeys.forEach((key) => {
-    const [origin, year, month, day] = key.split("-");
+    const [prefix, airport, year, month, day] = key.split("-");
     const date = new Date(year, month - 1, day);
     const dayOfWeek = [
       "Sunday",
@@ -803,10 +814,11 @@ function showCachedResults() {
     const formattedDate = `${dayOfWeek}, ${
       monthNames[date.getMonth()]
     } ${date.getDate()}`;
+    const labelPrefix = prefix === "ARR" ? "To" : "From";
 
     const button = document.createElement("button");
     button.style.marginTop = "5px";
-    button.textContent = `${origin} - ${formattedDate}`;
+    button.textContent = `${labelPrefix} ${airport} - ${formattedDate}`;
     button.classList.add("button", "is-small", "is-light", "mr-2", "mb-2");
     button.addEventListener("click", () => displayCachedResult(key));
     resultsDiv.appendChild(button);
@@ -815,7 +827,7 @@ function showCachedResults() {
 
 function clearAllCachedResults() {
   const cacheKeys = Object.keys(localStorage).filter((key) =>
-    key.match(/^[A-Z]+-\d{4}-\d{2}-\d{2}$/)
+    key.match(/^(DEP|ARR)-[A-Z]+-\d{4}-\d{2}-\d{2}$/)
   );
 
   cacheKeys.forEach((key) => {
@@ -829,7 +841,6 @@ function clearAllCachedResults() {
 function displayCachedResult(key) {
   const cachedData = localStorage.getItem(key);
   if (cachedData) {
-    // Stop and remove audio player when displaying cached results
     const audioPlayer = document.getElementById("background-music");
     if (audioPlayer) {
       audioPlayer.pause();
@@ -837,8 +848,9 @@ function displayCachedResult(key) {
     }
 
     const { results, timestamp } = JSON.parse(cachedData);
-    const [origin, year, month, day] = key.split("-");
+    const [prefix, airport, year, month, day] = key.split("-");
     const date = `${year}-${month}-${day}`;
+    const directionLabel = prefix === "ARR" ? "arriving at" : "departing from";
 
     const resultsDiv = document.querySelector(".route-list");
     resultsDiv.innerHTML = "";
@@ -867,7 +879,7 @@ function displayCachedResult(key) {
       year: "numeric",
     });
 
-    cacheInfoDiv.innerHTML = `<p>Showing cached results for ${origin} on ${formattedDate}</p>
+    cacheInfoDiv.innerHTML = `<p>Showing cached results ${directionLabel} ${airport} on ${formattedDate}</p>
                               <p>Cache date: ${new Date(
                                 timestamp
                               ).toLocaleString()}</p>`;
@@ -885,7 +897,7 @@ function displayCachedResult(key) {
     cacheInfoDiv.appendChild(cacheNotification);
     resultsDiv.appendChild(cacheInfoDiv);
 
-    displayResults({ [date]: results });
+    displayResults({ [date]: results }, false, key);
 
     results.forEach(async (flight) => {
       const returnCacheKey = `${key}-return-${flight.route}`;
@@ -902,7 +914,7 @@ function displayCachedResult(key) {
 
 function checkCacheValidity() {
   const cacheKeys = Object.keys(localStorage).filter((key) =>
-    key.match(/^[A-Z]+-\d{4}-\d{2}-\d{2}$/)
+    key.match(/^(DEP|ARR)-[A-Z]+-\d{4}-\d{2}-\d{2}$/)
   );
   const eightHoursInMs = 8 * 60 * 60 * 1000;
 
@@ -933,7 +945,37 @@ document.addEventListener("DOMContentLoaded", () => {
   const checkFlightsButton = document.getElementById("search-flights");
   const routeListElement = document.querySelector(".route-list");
   const airportInput = document.getElementById("airport-input");
+  const airportLabel = document.getElementById("airport-label");
+  const delayInput = document.getElementById("delay-input");
   const audioCheckbox = document.getElementById("play-audio-checkbox");
+  const modeRadios = document.querySelectorAll('input[name="search-mode"]');
+
+  // Restore saved delay
+  const savedDelay = localStorage.getItem("requestDelay");
+  if (savedDelay && delayInput) {
+    delayInput.value = savedDelay;
+  }
+  if (delayInput) {
+    delayInput.addEventListener("input", () => {
+      localStorage.setItem("requestDelay", delayInput.value);
+    });
+  }
+
+  // Handle Departure vs Arrival radio toggle
+  const savedMode = localStorage.getItem("searchMode") || "departure";
+  modeRadios.forEach((radio) => {
+    if (radio.value === savedMode) {
+      radio.checked = true;
+      airportLabel.textContent =
+        savedMode === "arrival" ? "Arrival Airport" : "Departure Airport";
+    }
+    radio.addEventListener("change", (e) => {
+      const mode = e.target.value;
+      localStorage.setItem("searchMode", mode);
+      airportLabel.textContent =
+        mode === "arrival" ? "Arrival Airport" : "Departure Airport";
+    });
+  });
 
   audioCheckbox.addEventListener("change", () => {
     const existingPlayer = document.getElementById("background-music");
@@ -951,15 +993,8 @@ document.addEventListener("DOMContentLoaded", () => {
     localStorage.setItem("lastAirport", airportInput.value.toUpperCase());
   });
 
-  if (!routeListElement) {
-    console.error("Error: .route-list element not found in the DOM");
-  }
-
   if (checkFlightsButton) {
-    console.log("Check Flights button found");
     checkFlightsButton.addEventListener("click", () => {
-      console.log("Check Flights button clicked");
-
       if (audioCheckbox.checked) {
         const existingPlayer = document.getElementById("background-music");
         if (!existingPlayer) {
@@ -995,8 +1030,6 @@ document.addEventListener("DOMContentLoaded", () => {
         }
       });
     });
-  } else {
-    console.error("Check Flights button not found");
   }
 
   displayCacheButton();

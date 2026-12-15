@@ -28,20 +28,51 @@
           <a href="https://ko-fi.com/vloss3/?hidefeed=true&widget=true&embed=true&preview=true" target="_blank">☕️ Support the project</a>
         </p>
       </div>
+
+      <!-- Search Mode Toggle -->
       <div class="field">
-        <label class="label">Departure Airport</label>
+        <label class="label">Search By</label>
+        <div class="control">
+          <label class="radio">
+            <input type="radio" name="search-mode" value="departure" checked>
+            Departure Airport
+          </label>
+          <label class="radio">
+            <input type="radio" name="search-mode" value="arrival">
+            Arrival Airport
+          </label>
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="label" id="airport-label">Departure Airport</label>
         <div class="control">
           <input id="airport-input" class="input" type="text" placeholder="Enter airport code (e.g., LTN)">
         </div>
       </div>
-      <div class="field">
-        <label class="label">Departure Date</label>
-        <div class="control">
-          <select id="date-select" class="select">
-          </select>
+
+      <div class="columns is-mobile">
+        <div class="column">
+          <div class="field">
+            <label class="label">Flight Date</label>
+            <div class="control">
+              <div class="select is-fullwidth">
+                <select id="date-select"></select>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="column">
+          <div class="field">
+            <label class="label">Delay (ms)</label>
+            <div class="control">
+              <input id="delay-input" class="input" type="number" value="1500" min="500" step="100" title="Base delay between requests in milliseconds">
+            </div>
+          </div>
         </div>
       </div>
-      <div class="field mt-3">
+
+      <div class="field mt-1">
         <div class="control">
           <label class="checkbox">
             <input type="checkbox" id="play-audio-checkbox">
@@ -49,11 +80,14 @@
           </label>
         </div>
       </div>
+
       <button id="search-flights" class="button is-link mb-4">Check Routes</button>
+
       <div class="notification is-danger" id="rate-limited-message">
         <p class="has-text-weight-bold">Rate limited</p>
         <p class="mt-2">Search stopped due to rate limiting. Results shown are partial. Please wait a few minutes before searching again.</p>
       </div>
+
       <div class="route-list">
         <div class="columns is-multiline" id="route-columns">
           <!-- Routes will be dynamically inserted here -->
