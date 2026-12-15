@@ -13,6 +13,24 @@
     #rate-limited-message {
       display: none;
     }
+    .date-checkbox-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .date-pill {
+      border: 1px solid #dbdbdb;
+      border-radius: 4px;
+      padding: 4px 8px;
+      font-size: 0.85rem;
+      cursor: pointer;
+      user-select: none;
+    }
+    .date-pill:has(input:checked) {
+      background-color: #eef3fc;
+      border-color: #485fc7;
+      font-weight: 600;
+    }
   </style>
 </head>
 <body>
@@ -31,53 +49,76 @@
 
       <!-- Search Mode Toggle -->
       <div class="field">
-        <label class="label">Search By</label>
+        <label class="label">Search Mode</label>
         <div class="control">
           <label class="radio">
             <input type="radio" name="search-mode" value="departure" checked>
-            Departure Airport
+            From Airport
           </label>
           <label class="radio">
             <input type="radio" name="search-mode" value="arrival">
-            Arrival Airport
+            To Airport
+          </label>
+          <label class="radio">
+            <input type="radio" name="search-mode" value="route">
+            A → B Route
           </label>
         </div>
       </div>
 
-      <div class="field">
-        <label class="label" id="airport-label">Departure Airport</label>
-        <div class="control">
-          <input id="airport-input" class="input" type="text" placeholder="Enter airport code (e.g., LTN)">
-        </div>
-      </div>
-
-      <div class="columns is-mobile">
+      <!-- Airport Inputs -->
+      <div class="columns is-mobile mb-0">
         <div class="column">
           <div class="field">
-            <label class="label">Flight Date</label>
+            <label class="label" id="airport-label">Departure Airport</label>
             <div class="control">
-              <div class="select is-fullwidth">
-                <select id="date-select"></select>
-              </div>
+              <input id="airport-input" class="input" type="text" placeholder="e.g., DTM">
             </div>
           </div>
         </div>
-        <div class="column">
+        <div class="column" id="destination-column" style="display: none;">
+          <div class="field">
+            <label class="label">Destination Airport</label>
+            <div class="control">
+              <input id="destination-input" class="input" type="text" placeholder="e.g., TLV">
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Multi-Day Selection -->
+      <div class="field">
+        <label class="label">Flight Dates (Select one or more)</label>
+        <div class="control date-checkbox-group" id="date-checkboxes">
+          <!-- Populated dynamically -->
+        </div>
+      </div>
+
+      <!-- Delay & Options -->
+      <div class="columns is-mobile is-vcentered mt-1">
+        <div class="column is-5">
           <div class="field">
             <label class="label">Delay (ms)</label>
             <div class="control">
-              <input id="delay-input" class="input" type="number" value="1500" min="500" step="100" title="Base delay between requests in milliseconds">
+              <input id="delay-input" class="input" type="number" value="3000" min="500" step="100" title="Base delay between requests in milliseconds">
             </div>
           </div>
         </div>
-      </div>
-
-      <div class="field mt-1">
-        <div class="control">
-          <label class="checkbox">
-            <input type="checkbox" id="play-audio-checkbox">
-            Waiting music 🎶
-          </label>
+        <div class="column">
+          <div class="field mt-4">
+            <div class="control">
+              <label class="checkbox">
+                <input type="checkbox" id="play-audio-checkbox">
+                Waiting music 🎶
+              </label>
+            </div>
+            <div class="control mt-1" id="force-layover-container" style="display: none;">
+              <label class="checkbox" title="Check 1-stop layovers even if a direct route exists in the schedule">
+                <input type="checkbox" id="force-layover-checkbox">
+                Also check 1-stop layovers
+              </label>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -96,7 +137,7 @@
     </div>
     <p class="is-size-6 mt-3"><b>Disclaimer:</b> This extension is not affiliated with Wizz Air or its partners in any way. It is a personal project to help Multipass users like me find available routes.</p>
     <p class="is-size-6 mt-3">Please use responsibly and at your own risk. Doing too many searches in a short period of time will result in temporary rate limiting.</p>
-    <p class="is-size-6 mt-3">Version 1.4.1 - <a href="https://github.com/vloss3/wizz-aycf-route-finder/releases" target="_blank">Changelog</a> </p>
+    <p class="is-size-6 mt-3">Version 1.4.1 - <a href="https://github.com/vloss3/wizz-aycf-route-finder/releases" target="_blank">Changelog</a></p>
   </section>
   <script src="popup.js"></script>
 </body>
