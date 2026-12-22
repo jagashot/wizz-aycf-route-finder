@@ -1,5 +1,42 @@
 console.log("popup.js loaded");
 
+let searchAbortController = null;
+let isSearchStopped = false;
+
+function abortableSleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timeoutId = setTimeout(resolve, ms);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timeoutId);
+        reject(new DOMException("Aborted", "AbortError"));
+      },
+      { once: true }
+    );
+  });
+}
+
+function setSearchingUI(isSearching) {
+  const searchBtn = document.getElementById("search-flights");
+  const stopBtn = document.getElementById("stop-search");
+  if (searchBtn) searchBtn.disabled = isSearching;
+  if (stopBtn) stopBtn.style.display = isSearching ? "inline-flex" : "none";
+}
+
+function stopCurrentSearch() {
+  isSearchStopped = true;
+  if (searchAbortController) {
+    searchAbortController.abort();
+  }
+  stopAudio();
+  setSearchingUI(false);
+}
+
 function getSearchMode() {
   const selected = document.querySelector('input[name="search-mode"]:checked');
   return selected ? selected.value : "departure";
@@ -193,10 +230,10 @@ async function getDynamicUrl() {
   });
 }
 
-async function checkRoute(origin, destination, date) {
+async function checkRoute(origin, destination, date, signal) {
   try {
     const delay = getJitteredDelay();
-    await new Promise((resolve) => setTimeout(resolve, delay));
+    await abortableSleep(delay, signal);
 
     const dynamicUrl = await getDynamicUrl();
     const pageData = JSON.parse(localStorage.getItem("wizz_page_data") || "{}");
@@ -234,6 +271,7 @@ async function checkRoute(origin, destination, date) {
       method: "POST",
       headers: headers,
       body: JSON.stringify(data),
+      signal: signal,
     });
 
     if (!fetchResponse.ok) {
@@ -243,6 +281,9 @@ async function checkRoute(origin, destination, date) {
     const responseData = await fetchResponse.json();
     return responseData.flightsOutbound || [];
   } catch (error) {
+    if (error.name === "AbortError") {
+      throw error;
+    }
     console.error("Error in checkRoute:", error);
     if (error.message.includes("429")) {
       document.querySelector("#rate-limited-message").style.display = "block";
@@ -329,6 +370,11 @@ async function checkAllRoutes() {
     return;
   }
 
+  isSearchStopped = false;
+  searchAbortController = new AbortController();
+  const { signal } = searchAbortController;
+  setSearchingUI(true);
+
   const routeListElement = document.querySelector(".route-list");
   document.querySelector("#rate-limited-message").style.display = "none";
   routeListElement.innerHTML = "";
@@ -347,7 +393,7 @@ async function checkAllRoutes() {
   async function paceRequests() {
     if (state.requestsMade > 0 && state.requestsMade % 25 === 0) {
       progressElement.textContent = "Taking a 15 second break to avoid rate limiting...";
-      await new Promise((resolve) => setTimeout(resolve, 15000));
+      await abortableSleep(15000, signal);
     }
     state.requestsMade++;
   }
@@ -371,7 +417,6 @@ async function checkAllRoutes() {
       if (!hasDirectRoute && layoverHubs.length === 0) {
         progressElement.remove();
         routeListElement.innerHTML = `<p class="is-size-5 has-text-centered">No direct or 1-stop routes exist in Wizz Air's network between ${targetAirport} and ${destAirport}.</p>`;
-        stopAudio();
         return;
       }
 
@@ -381,7 +426,7 @@ async function checkAllRoutes() {
       const maxBookableDateStr = formatDate(maxSearchDateObj);
 
       for (const date of selectedDates) {
-        if (state.isRateLimited) break;
+        if (state.isRateLimited || isSearchStopped) break;
 
         const currentCacheKey = buildCacheKey("route", targetAirport, destAirport, date, maxLayoverHours);
         const cached = getCachedResults(currentCacheKey);
@@ -398,7 +443,7 @@ async function checkAllRoutes() {
           progressElement.textContent = `[${date}] Checking direct route ${targetAirport} → ${destAirport}...`;
           await paceRequests();
           try {
-            const flights = await checkRoute(targetAirport, destAirport, date);
+            const flights = await checkRoute(targetAirport, destAirport, date, signal);
             flights.forEach((flight) => {
               const flightInfo = {
                 type: "direct",
@@ -413,6 +458,7 @@ async function checkAllRoutes() {
               displayResults({ [date]: [flightInfo] }, true, currentCacheKey);
             });
           } catch (err) {
+            if (err.name === "AbortError") break;
             if (err.message.includes("429")) {
               state.isRateLimited = true;
               break;
@@ -421,20 +467,21 @@ async function checkAllRoutes() {
         }
 
         // Step 2: Check 1-stop layovers if no direct route exists OR user forced layover search
-        if (!state.isRateLimited && (!hasDirectRoute || forceLayovers)) {
+        if (!state.isRateLimited && !isSearchStopped && (!hasDirectRoute || forceLayovers)) {
           const leg2Cache = {};
           const daysLookahead = Math.ceil(maxLayoverHours / 24);
 
           for (let i = 0; i < layoverHubs.length; i++) {
-            if (state.isRateLimited) break;
+            if (state.isRateLimited || isSearchStopped) break;
             const hub = layoverHubs[i];
             progressElement.textContent = `[${date}] Checking via ${hub} (${i + 1}/${layoverHubs.length} hubs)...`;
 
             await paceRequests();
             let leg1Flights = [];
             try {
-              leg1Flights = await checkRoute(targetAirport, hub, date);
+              leg1Flights = await checkRoute(targetAirport, hub, date, signal);
             } catch (err) {
+              if (err.name === "AbortError") break;
               if (err.message.includes("429")) {
                 state.isRateLimited = true;
                 break;
@@ -462,15 +509,16 @@ async function checkAllRoutes() {
             // Fetch Leg 2 flights for needed dates
             const leg2FlightsAll = [];
             for (const l2Date of candidateLeg2Dates) {
-              if (state.isRateLimited) break;
+              if (state.isRateLimited || isSearchStopped) break;
               const l2Key = `${hub}-${destAirport}-${l2Date}`;
               if (!leg2Cache[l2Key]) {
                 progressElement.textContent = `[${date}] Found ${targetAirport}→${hub}, checking ${hub}→${destAirport} on ${l2Date}...`;
                 await paceRequests();
                 try {
-                  const res = await checkRoute(hub, destAirport, l2Date);
+                  const res = await checkRoute(hub, destAirport, l2Date, signal);
                   leg2Cache[l2Key] = res.map((f) => ({ ...f, _queriedDate: l2Date }));
                 } catch (err) {
+                  if (err.name === "AbortError") break;
                   if (err.message.includes("429")) {
                     state.isRateLimited = true;
                     break;
@@ -480,6 +528,8 @@ async function checkAllRoutes() {
               }
               leg2FlightsAll.push(...(leg2Cache[l2Key] || []));
             }
+
+            if (isSearchStopped) break;
 
             // Chronologically match Leg 1 -> Leg 2 using configured maxLayoverHours
             const MIN_LAYOVER_MINS = 60;
@@ -512,7 +562,7 @@ async function checkAllRoutes() {
           }
         }
 
-        if (!state.isRateLimited && dateResults.length > 0) {
+        if (!state.isRateLimited && !isSearchStopped && dateResults.length > 0) {
           setCachedResults(currentCacheKey, dateResults);
         }
       }
@@ -525,7 +575,7 @@ async function checkAllRoutes() {
       }
 
       for (const date of selectedDates) {
-        if (state.isRateLimited) break;
+        if (state.isRateLimited || isSearchStopped) break;
 
         const currentCacheKey = buildCacheKey(mode, targetAirport, null, date);
         const cached = getCachedResults(currentCacheKey);
@@ -538,7 +588,7 @@ async function checkAllRoutes() {
         const dateResults = [];
 
         for (let i = 0; i < connectedAirports.length; i++) {
-          if (state.isRateLimited) break;
+          if (state.isRateLimited || isSearchStopped) break;
           const otherAirport = connectedAirports[i];
           const origin = mode === "departure" ? targetAirport : otherAirport;
           const destination = mode === "departure" ? otherAirport : targetAirport;
@@ -547,7 +597,7 @@ async function checkAllRoutes() {
           await paceRequests();
 
           try {
-            const flights = await checkRoute(origin, destination, date);
+            const flights = await checkRoute(origin, destination, date, signal);
             if (flights && flights.length > 0) {
               flights.forEach((flight) => {
                 const flightInfo = {
@@ -564,6 +614,7 @@ async function checkAllRoutes() {
               });
             }
           } catch (error) {
+            if (error.name === "AbortError") break;
             if (error.message.includes("429")) {
               state.isRateLimited = true;
               break;
@@ -571,22 +622,31 @@ async function checkAllRoutes() {
           }
         }
 
-        if (!state.isRateLimited && dateResults.length > 0) {
+        if (!state.isRateLimited && !isSearchStopped && dateResults.length > 0) {
           setCachedResults(currentCacheKey, dateResults);
         }
       }
     }
 
-    progressElement.remove();
-
-    if (!state.isRateLimited && totalFound === 0) {
-      routeListElement.innerHTML = `<p class="is-size-5 has-text-centered">No flights available for the selected date(s).</p>`;
+    if (isSearchStopped) {
+      progressElement.textContent = "Search stopped by user. Showing partial results.";
+    } else {
+      progressElement.remove();
+      if (!state.isRateLimited && totalFound === 0) {
+        routeListElement.innerHTML = `<p class="is-size-5 has-text-centered">No flights available for the selected date(s).</p>`;
+      }
     }
   } catch (error) {
-    console.error("An error occurred:", error.message);
-    progressElement.remove();
-    routeListElement.innerHTML = `<p>Error: ${error.message}</p>`;
+    if (error.name === "AbortError") {
+      progressElement.textContent = "Search stopped by user. Showing partial results.";
+    } else {
+      console.error("An error occurred:", error.message);
+      progressElement.remove();
+      routeListElement.innerHTML = `<p>Error: ${error.message}</p>`;
+    }
   } finally {
+    searchAbortController = null;
+    setSearchingUI(false);
     stopAudio();
   }
 }
@@ -913,10 +973,10 @@ function displayCacheButton() {
   const cacheButton = document.createElement("button");
   cacheButton.id = "show-cache";
   cacheButton.textContent = "Show Last Results (8h)";
-  cacheButton.classList.add("button", "has-background-primary", "mb-4", "ml-2", "has-text-white");
+  cacheButton.classList.add("button", "has-background-primary", "ml-2", "has-text-white");
 
   const searchFlightsButton = document.getElementById("search-flights");
-  searchFlightsButton.parentNode.insertBefore(cacheButton, searchFlightsButton.nextSibling);
+  searchFlightsButton.parentNode.appendChild(cacheButton);
   cacheButton.addEventListener("click", showCachedResults);
 }
 
@@ -1102,6 +1162,7 @@ function updateUIForMode(mode) {
 document.addEventListener("DOMContentLoaded", () => {
   checkCacheValidity();
   const checkFlightsButton = document.getElementById("search-flights");
+  const stopSearchButton = document.getElementById("stop-search");
   const routeListElement = document.querySelector(".route-list");
   const airportInput = document.getElementById("airport-input");
   const destinationInput = document.getElementById("destination-input");
@@ -1188,6 +1249,10 @@ document.addEventListener("DOMContentLoaded", () => {
   destinationInput.addEventListener("input", () => {
     localStorage.setItem("lastDestAirport", destinationInput.value.toUpperCase());
   });
+
+  if (stopSearchButton) {
+    stopSearchButton.addEventListener("click", stopCurrentSearch);
+  }
 
   if (checkFlightsButton) {
     checkFlightsButton.addEventListener("click", () => {
